@@ -14,6 +14,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import CONF_CONNECTION_MODE, CONF_DEVICE_ID, CONF_LOCAL_HOST, CONF_LOCAL_PORT, DOMAIN
 from .nice_gate_core import CONNECTION_MODE_CLOUD, DEFAULT_LOCAL_PORT, GateStatus, NiceGateSession
 from .nice_gate_core.client import merge_event_status
+from .inspection import InspectionModules
 
 _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -50,6 +51,9 @@ class NiceGateDataUpdateCoordinator(DataUpdateCoordinator[GateStatus]):
         self._info_attempted = False
         self._reconnect_task = None
         self.update_interval = timedelta(seconds=60)
+        self._command_pending = 0
+        self._runtime_options = dict(entry.options)
+        self.inspection = InspectionModules(self)
 
     async def _async_update_data(self) -> GateStatus:
         try:
@@ -83,11 +87,15 @@ class NiceGateDataUpdateCoordinator(DataUpdateCoordinator[GateStatus]):
         if self._closed:
             raise RuntimeError('Nice Gate is unloading')
         self._cancel_post_command_refreshes()
-        await self._async_run_session_job("command", action, self.device_index, 1, False)
+        self._command_pending += 1
         try:
-            await self.async_request_refresh()
+            await self._async_run_session_job("command", action, self.device_index, 1, False)
+            try:
+                await self.async_request_refresh()
+            finally:
+                self._schedule_post_command_refresh(action)
         finally:
-            self._schedule_post_command_refresh(action)
+            self._command_pending -= 1
 
     def _schedule_post_command_refresh(self, action: str) -> None:
         task = self.hass.async_create_task(self._async_track_command_status(action))
@@ -200,6 +208,7 @@ class NiceGateDataUpdateCoordinator(DataUpdateCoordinator[GateStatus]):
         if self._closed or session is not self.session:
             return
         self.last_event = datetime.now(timezone.utc).isoformat()
+        self.inspection.observe_event(data, self.last_event)
         if data.status:
             self._last_event_monotonic = time.monotonic()
             self.last_observation = self.last_event
@@ -230,6 +239,7 @@ class NiceGateDataUpdateCoordinator(DataUpdateCoordinator[GateStatus]):
 
     async def async_close(self):
         self._closed = True
+        self.inspection.close()
         self._cancel_post_command_refreshes()
         if self._reconnect_task is not None:
             self._reconnect_task.cancel()

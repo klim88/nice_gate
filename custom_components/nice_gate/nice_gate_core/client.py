@@ -135,6 +135,7 @@ class NiceGateSession:
         self.event_count = 0
         self.status_request_count = 0
         self.connection_count = 0
+        self.inspection_requests = 0
         self._stream_generation = 0
         self._last_local_failure = 0.0
 
@@ -237,6 +238,24 @@ class NiceGateSession:
     @property
     def event_stream_active(self) -> bool:
         return any(client.healthy for _, client in tuple(self._clients.values()))
+
+    def inspect_read(self, module, spec=None, device_index=0):
+        """Use the already active socket only; diagnostics never reconnect it."""
+        from .inspection import (ReadFailure, exchange, pairing_summary,
+                                 read_body, dmp_value, MODULES)
+        if self._closed or module not in MODULES:
+            raise ReadFailure('no_connection', 'Сессия недоступна')
+        credential = self._credential(device_index)
+        active = [client for (device, _), (_, client) in self._clients.items()
+                  if device == credential.device_id and client.healthy]
+        if len(active) != 1:
+            raise ReadFailure('no_connection', 'Нет единственного активного соединения')
+        client = active[0]
+        self.inspection_requests += 1
+        if module == 'users':
+            return pairing_summary(exchange(client, 'PAIRINGS'),
+                                   credential.nhk_username, credential.nhk_controller_id)
+        return dmp_value(exchange(client, 'T4_REQUEST', read_body(spec)), spec)
 
     def close(self) -> None:
         self._closed = True

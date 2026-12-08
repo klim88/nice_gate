@@ -2,6 +2,7 @@
 import asyncio
 import importlib
 import hashlib
+import ast
 import json
 import sys
 import types
@@ -35,10 +36,16 @@ module('homeassistant.const',CONF_PASSWORD='password',CONF_USERNAME='username',
        Platform=types.SimpleNamespace(COVER='cover',BUTTON='button',SWITCH='switch',DEVICE_TRACKER='device_tracker',SENSOR='sensor'))
 module('homeassistant.core',HomeAssistant=object)
 module('homeassistant.helpers')
+class Store:
+    def __init__(self,*args):self.data=None
+    async def async_load(self):return self.data
+    async def async_save(self,data):self.data=data
+module('homeassistant.helpers.storage',Store=Store)
 module('homeassistant.helpers.update_coordinator',DataUpdateCoordinator=Coordinator,UpdateFailed=RuntimeError)
 pkg=module('testintegration');pkg.__path__=[str(fixture.ROOT)]
 sys.modules['testintegration.nice_gate_core']=fixture.core
 sys.modules['testintegration.nice_gate_core.client']=fixture.client
+sys.modules['testintegration.nice_gate_core.inspection']=importlib.import_module('testcore.inspection')
 cmod=importlib.import_module('testintegration.coordinator')
 
 
@@ -50,7 +57,7 @@ class Hass:
 
 class Tests(unittest.IsolatedAsyncioTestCase):
     def owner(self):
-        entry=types.SimpleNamespace(data={'username':'fake','password':'fake','device_id':'fake-module'},options={})
+        entry=types.SimpleNamespace(entry_id='fake-entry',data={'username':'fake','password':'fake','device_id':'fake-module'},options={})
         return cmod.NiceGateDataUpdateCoordinator(Hass(),entry)
 
     async def test_event_updates_existing_contract_immediately(self):
@@ -146,11 +153,22 @@ class Tests(unittest.IsolatedAsyncioTestCase):
 
 class Preservation(unittest.TestCase):
     def test_existing_actions_settings_and_ui_contracts_unchanged(self):
-        # Public, LF-normalized hashes of the deployed pre-event interfaces.
-        baseline=json.loads((Path(__file__).parent/'preservation.sha256.json').read_text())
-        for path, expected in baseline.items():
+        fixtures=Path(__file__).parent/'fixtures'
+        hashes=json.loads((Path(__file__).parent/'preservation.sha256.json').read_text())
+        for path,expected in hashes.items():
             with self.subTest(path=path):
                 self.assertEqual(expected,hashlib.sha256((fixture.ROOT/path).read_bytes().replace(b'\r\n',b'\n')).hexdigest())
+        # Existing options forms and account/action behaviors remain bytecode-
+        # equivalent; only menu/new read-module methods are added.
+        def methods(path):
+            tree=ast.parse(path.read_text(encoding='utf-8'))
+            return {node.name+'.'+f.name:ast.dump(f,include_attributes=False)
+                for node in tree.body if isinstance(node,ast.ClassDef)
+                for f in node.body if isinstance(f,(ast.FunctionDef,ast.AsyncFunctionDef))}
+        old,new=methods(fixtures/'config_flow_v080.txt'),methods(fixture.ROOT/'config_flow.py')
+        for key,value in old.items():
+            if key=='NiceGateOptionsFlow.async_step_init':continue
+            self.assertEqual(value,new[key],key)
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

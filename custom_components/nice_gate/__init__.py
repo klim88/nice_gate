@@ -7,10 +7,13 @@ from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.service import async_register_admin_service
 
 from .actions import ACTIONS, ACTION_BY_SERVICE
 from .const import CONF_DEVICE_ID, DOMAIN, PLATFORMS
 from .coordinator import NiceGateDataUpdateCoordinator
+from .inspection import CONF_MODULES
+from .nice_gate_core.inspection import MODULES
 
 SERVICE_ACTIONS = tuple(action.service for action in ACTIONS)
 _LOGGER = logging.getLogger(__name__)
@@ -49,6 +52,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.warning("Nice Gate initial refresh failed; entities will keep retrying: %s", exc)
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    try:
+        await coordinator.inspection.async_load()
+    except Exception:
+        _LOGGER.warning('Nice Gate optional inspection cache could not be loaded')
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     _register_services(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -65,6 +72,24 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 def _register_services(hass: HomeAssistant) -> None:
+    async def inspect_service(call):
+        owners = hass.data.get(DOMAIN, {})
+        entry_id = call.data.get('entry_id')
+        if entry_id:
+            owner = owners.get(entry_id)
+        elif len(owners) == 1:
+            owner = next(iter(owners.values()))
+        else:
+            raise RuntimeError('Select one Nice Gate entry')
+        if owner is None:
+            raise RuntimeError('Nice Gate entry not loaded')
+        await owner.inspection.async_check(call.data.get('module'))
+
+    if not hass.services.has_service(DOMAIN, 'inspect_modules'):
+        async_register_admin_service(hass, DOMAIN, 'inspect_modules', inspect_service,
+            schema=vol.Schema({vol.Optional('entry_id'): str,
+                               vol.Optional('module'): vol.In(MODULES)}))
+
     async def handle_service(call) -> None:
         coordinators = hass.data.get(DOMAIN, {})
         if not coordinators:
@@ -88,4 +113,12 @@ def _register_services(hass: HomeAssistant) -> None:
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    owner = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if owner is not None:
+        previous = {k:v for k,v in owner._runtime_options.items() if k != CONF_MODULES}
+        current = {k:v for k,v in entry.options.items() if k != CONF_MODULES}
+        if previous == current:
+            owner._runtime_options = dict(entry.options)
+            owner.inspection.set_options(entry.options)
+            return  # Changing read-module flags must not reconnect the gate.
     await hass.config_entries.async_reload(entry.entry_id)

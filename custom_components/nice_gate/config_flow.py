@@ -36,6 +36,8 @@ from .nice_gate_core import (
     DEFAULT_LOCAL_PORT,
     NiceGateSession,
 )
+from .inspection import CONF_MODULES, InspectionModules
+from .nice_gate_core.inspection import MODULES
 
 CONF_ACTION_KEY = "action_key"
 CONF_ACTION_TITLE = "action_title"
@@ -166,8 +168,57 @@ class NiceGateOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         return self.async_show_menu(
             step_id="init",
-            menu_options=["account", "connection", "actions"],
+            menu_options=["account", "connection", "actions", "modules", "inspection"],
         )
+
+    async def async_step_modules(self, user_input=None):
+        if user_input is not None:
+            options = dict(self._entry.options)
+            flags = dict(options.get(CONF_MODULES, {}))
+            flags.update({key: user_input.get(key) is True for key in MODULES})
+            options[CONF_MODULES] = flags
+            return self.async_create_entry(title='', data=options)
+        flags = InspectionModules.flags(self._entry.options)
+        return self.async_show_form(step_id='modules', data_schema=vol.Schema({
+            vol.Required(key, default=flags[key]): bool for key in MODULES}))
+
+    async def async_step_inspection(self, user_input=None):
+        owner = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id)
+        errors = {}
+        if user_input is not None and user_input.get('confirm_reading') is True and owner is not None:
+            try:
+                await owner.inspection.async_check()
+            except Exception:
+                errors['base'] = 'inspection_busy'
+        if owner is None:
+            report = 'Интеграция не загружена; запросы не выполнялись.'
+        else:
+            lines=[]
+            for key, label in MODULES.items():
+                item=owner.inspection.report(key)
+                lines.append('**'+label+'**: '+item['status'])
+                if item.get('reason'):lines.append(item['reason'])
+                if item.get('checked_at'):lines.append('Проверено (UTC): '+item['checked_at'])
+                names={'users':'Подтверждённых пользователей','admins':'Администраторов',
+                    'pending':'Ожидают подтверждения','role':'Роль интеграции',
+                    'receiver_product':'Модель приёмника','receiver_firmware':'Прошивка приёмника',
+                    'maintenance_count_raw':'Счётчик обслуживания — исходные данные',
+                    'maneuvers_raw':'Счётчик манёвров — исходные данные',
+                    'io_descriptor':'Описание входов/выходов','hardware_descriptor':'Описание питания/мотора',
+                    'auto_close_info':'Метаданные автозакрытия — только чтение'}
+                roles={'admin':'Администратор','user':'Пользователь','disable':'Отключено',
+                    'wait':'Ожидает подтверждения','unverified':'Не подтверждена'}
+                for field,value in item.get('values',{}).items():
+                    if field=='role':value=roles.get(value,'Не подтверждена')
+                    if isinstance(value,dict):value=str(value.get('bytes',0))+' байт; смысл/масштаб не подтверждены'
+                    lines.append(names.get(field,field)+': '+str(value))
+                for field,value in item.get('fields',{}).items():
+                    lines.append(names.get(field,field)+': '+value.get('reason','Не прочитано'))
+            report='\n\n'.join(lines)
+        return self.async_show_form(step_id='inspection', data_schema=vol.Schema({
+            vol.Required('confirm_reading', default=False): bool}),
+            description_placeholders={'report':report}, errors=errors,
+            last_step=False)
 
     async def async_step_connection(self, user_input=None):
         errors = {}

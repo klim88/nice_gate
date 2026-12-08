@@ -6,6 +6,7 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, CONF_DEVICE_ID, CONF_DEVICE_NAME
+from .nice_gate_core.inspection import MODULES
 
 
 FIELDS = (
@@ -32,7 +33,9 @@ FIELDS = (
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([NiceGateDiagnostic(coordinator, entry, *field) for field in FIELDS])
+    async_add_entities([NiceGateDiagnostic(coordinator, entry, *field) for field in FIELDS]
+        + [NiceGateModuleDiagnostic(coordinator, entry, key, label) for key,label in MODULES.items()]
+        + [NiceGateModuleDiagnostic(coordinator, entry, 'events', 'Журнал последних событий')])
 
 
 class NiceGateDiagnostic(CoordinatorEntity, SensorEntity):
@@ -66,3 +69,30 @@ class NiceGateDiagnostic(CoordinatorEntity, SensorEntity):
         if key in {'diagnostic_code','cause_code','bluebus_error','manoeuvre_count'}:
             return getattr(owner.data,key,None)
         return getattr(owner.device_metadata, key, None)
+
+
+class NiceGateModuleDiagnostic(CoordinatorEntity, SensorEntity):
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    def __init__(self, owner, entry, key, label):
+        super().__init__(owner)
+        self.entry, self.key = entry, key
+        self._attr_unique_id = entry.entry_id+'_inspection_'+key
+        self._attr_name = entry.data.get(CONF_DEVICE_NAME, 'Ворота')+' '+label
+        self._attr_icon = 'mdi:clipboard-search-outline'
+
+    @property
+    def available(self):return True  # Offline/rejected are explicit report states.
+
+    @property
+    def device_info(self):return {'identifiers': {(DOMAIN, self.entry.data[CONF_DEVICE_ID])}}
+
+    @property
+    def native_value(self):
+        m=self.coordinator.inspection
+        return len(m.events) if self.key=='events' else m.report(self.key)['status']
+
+    @property
+    def extra_state_attributes(self):
+        m=self.coordinator.inspection
+        if self.key=='events':return {'events':list(m.events),'capacity':12,'read_only':True}
+        return m.report(self.key)

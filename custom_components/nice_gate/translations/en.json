@@ -31,8 +31,20 @@
         "menu_options": {
           "account": "Account and gate",
           "connection": "Connection mode",
-          "actions": "Actions and buttons"
+          "actions": "Actions and buttons",
+          "modules": "Optional read-only modules",
+          "inspection": "Module results and manual check"
         }
+      },
+      "modules": {
+        "title": "Optional read-only modules",
+        "description": "Uses the existing session only. Enabling a module does not send requests or change gate settings. All modules default to off.",
+        "data": {"users":"Users and permissions — summary only", "receiver":"Receiver identity", "controller":"Controller read-only diagnostics", "pro":"Pro support inspection — no writes"}
+      },
+      "inspection": {
+        "title": "Inspection results",
+        "description": "{report}\n\nSelect the checkbox for one read of enabled modules. Reads yield to gate control and do not run while moving or state is stale. Close to exit.",
+        "data": {"confirm_reading":"Run one read-only inspection"}
       },
       "connection": {
         "title": "Connection mode",
@@ -85,6 +97,8 @@
     },
     "error": {
       "cannot_connect": "Could not connect to MyNice or read gate credentials.",
+      "inspection_busy": "Inspection is already running or cannot start. No gate settings were changed.",
+      "inspection_busy": "Inspection is already running or cannot start. No gate settings were changed.",
       "required": "This field is required for the selected mode.",
       "unknown_device": "Selected device was not found."
     }

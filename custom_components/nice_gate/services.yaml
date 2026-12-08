@@ -173,3 +173,27 @@ bluebus_disable:
         text:
       required: false
       example: "AA:BB:CC:DD:EE:FF"
+
+inspect_modules:
+  name: Проверить дополнительные модули — только чтение
+  description: Проверяет только включённые модули через текущую сессию. Не меняет настройки ворот, пользователей или пультов. Только для администратора HA.
+  fields:
+    entry_id:
+      name: Запись Nice Gate
+      description: Необязательно, если настроены одни ворота.
+      selector:
+        text:
+    module:
+      name: Модуль
+      description: Если не указан, проверяются все включённые модули.
+      selector:
+        select:
+          options:
+            - label: Пользователи и права
+              value: users
+            - label: Приёмник и пульты
+              value: receiver
+            - label: Диагностика контроллера
+              value: controller
+            - label: Pro — проверка поддержки
+              value: pro
