@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import logging
+import threading
+
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, replace
@@ -7,6 +10,7 @@ from typing import Literal
 
 from .cloud import AccessoryCredential, MyNiceCloud, extract_accessory_credentials
 from .nhk import NHKClient, NHKError, parse_nhk_error
+from .persistent import PersistentNHKClient
 
 
 GateCommand = Literal[
@@ -35,6 +39,9 @@ CONNECTION_MODES = {
 }
 
 
+
+_LOGGER = logging.getLogger(__name__)
+
 @dataclass(frozen=True)
 class GateDevice:
     index: int
@@ -50,6 +57,8 @@ class GateDevice:
         return asdict(self)
 
 
+
+
 @dataclass(frozen=True)
 class GateStatus:
     status: str
@@ -62,12 +71,18 @@ class GateStatus:
     longitude: float | None = None
     transport: str | None = None
     raw_xml: str | None = None
+    diagnostic_code: str | None = None
+    cause_code: str | None = None
+    bluebus_error: str | None = None
+    manoeuvre_count: str | None = None
 
     def as_dict(self, include_raw: bool = False) -> dict[str, object]:
         data = asdict(self)
         if not include_raw:
             data.pop("raw_xml", None)
         return data
+
+
 
 
 @dataclass(frozen=True)
@@ -79,6 +94,9 @@ class GateInfo:
     version_hardware: str | None = None
     version_firmware: str | None = None
     serial: str | None = None
+    interface_product: str | None = None
+    interface_version_hardware: str | None = None
+    interface_version_firmware: str | None = None
     raw_xml: str | None = None
 
     def as_dict(self, include_raw: bool = False) -> dict[str, str | None]:
@@ -106,6 +124,19 @@ class NiceGateSession:
         self.connection_mode = _normalize_connection_mode(connection_mode)
         self.local_host = (local_host or "").strip() or None
         self.local_port = int(local_port or DEFAULT_LOCAL_PORT)
+        self._last_transport_error_log: dict[str, float] = {}
+        self._clients = {}
+        self._closed = False
+        self._event_lock = threading.Lock()
+        self._event_revision = 0
+        self._latest_event = None
+        self.event_callback = None
+        self.failure_callback = None
+        self.event_count = 0
+        self.status_request_count = 0
+        self.connection_count = 0
+        self._stream_generation = 0
+        self._last_local_failure = 0.0
 
     @classmethod
     def login(
@@ -147,13 +178,22 @@ class NiceGateSession:
 
     def status(self, device_index: int = 0, device_id: int = 1, include_raw: bool = False) -> GateStatus:
         credential = self._credential(device_index)
-        return self._run_with_transport(
+        with self._event_lock:
+            revision = self._event_revision
+        self.status_request_count += 1
+        result = self._run_with_transport(
             credential,
             lambda client, transport: replace(
                 _parse_status_with_retry(client, device_id=device_id, include_raw=include_raw),
                 transport=transport,
             ),
         )
+        with self._event_lock:
+            if self._event_revision != revision and self._latest_event is not None:
+                # Do not let a poll in flight overwrite a newer unsolicited
+                # state. Clock/counter/geo fields still come from STATUS.
+                result = merge_event_status(result, self._latest_event)
+        return result
 
     def info(self, device_index: int = 0, include_raw: bool = False) -> GateInfo:
         credential = self._credential(device_index)
@@ -194,10 +234,78 @@ class NiceGateSession:
 
         return self._run_with_transport(credential, run, fallback_after_connected=False)
 
+    @property
+    def event_stream_active(self) -> bool:
+        return any(client.healthy for _, client in tuple(self._clients.values()))
+
+    def close(self) -> None:
+        self._closed = True
+        self._stream_generation += 1
+        clients, self._clients = self._clients, {}
+        for _, client in clients.values():
+            client.close()
+
+    def _on_event(self, frame: bytes, transport: str, generation=None) -> None:
+        if self._closed or (generation is not None and generation != self._stream_generation):
+            return
+        try:
+            root = ET.fromstring(frame.decode('utf-8').strip('\x02\x03'))
+            if _tag(root) != 'Event':
+                return
+            device = _find_device(root, 1)
+            state = _maybe_child_text(device, 'DoorStatus')
+            if (root.get('type') or '').strip().casefold() == 'diagnostic':
+                # As in upstream: DoorStatus in DIAGNOSTIC is contextual,
+                # not an observed motion boundary. Do not speak it as one.
+                state = None
+            if state is not None:
+                state = state.strip().casefold()
+                state = {'opened':'open','close':'closed','stop':'stopped','unknow':'unknown'}.get(state,state)
+                if state not in {'open', 'closed', 'opening', 'closing', 'stopped', 'unknown'}:
+                    return
+            data = parse_status(ET.tostring(root, encoding='unicode'))
+            if state is None and all(_maybe_child_text(device, key) is None for key in (
+                    'Obstruct','BasicDiagnostic','CauseCode','BlueBusErrStatus','ManoeuvreCount')):
+                return
+            data = replace(data, transport=transport,
+                           status=state or '')
+            with self._event_lock:
+                if data.status:
+                    self._latest_event = data
+                    self._event_revision += 1
+                self.event_count += 1
+            if not self._closed and self.event_callback:
+                self.event_callback(data)
+        except (ET.ParseError, RuntimeError, ValueError):
+            # No XML (which may contain private identifiers) in logs.
+            _LOGGER.debug('Ignored NHK event without supported gate status')
+
+    def _on_failure(self, error: Exception, generation=None) -> None:
+        if (not self._closed and self.failure_callback
+                and (generation is None or generation == self._stream_generation)):
+            self.failure_callback(type(error).__name__)
+
     def _credential(self, index: int) -> AccessoryCredential:
         if index < 0 or index >= len(self.credentials):
             raise IndexError(f"Device index {index} is out of range")
         return self.credentials[index]
+
+    def _log_transport_failure(self, transport: str, host: str, port: int, exc: Exception) -> None:
+        now = time.monotonic()
+        message = type(exc).__name__
+        key = f"{transport}:{type(exc).__name__}:{message}"
+        last = self._last_transport_error_log.get(key, 0.0)
+        if now - last < 300:
+            return
+        self._last_transport_error_log[key] = now
+        _LOGGER.warning(
+            "Nice Gate transport %s failed (%s:%s): %s: %s",
+            transport,
+            host,
+            port,
+            type(exc).__name__,
+            message,
+        )
 
     def _run_with_transport(
         self,
@@ -209,19 +317,50 @@ class NiceGateSession:
         for transport, host, port, legacy_tls in self._transport_candidates():
             callback_started = False
             try:
-                with self._connected_client(credential, host, port, legacy_tls) as client:
-                    callback_started = True
-                    return callback(client, transport)
+                if self._closed:
+                    raise RuntimeError('Nice Gate session is closed')
+                key = (credential.device_id, transport)
+                saved = self._clients.get(key)
+                client = saved[1] if saved else None
+                if client is None or not client.healthy:
+                    self._stream_generation += 1
+                    generation = self._stream_generation
+                    if client is not None:
+                        client.close()
+                    # Keep just one active transport for this module.
+                    for _, previous in self._clients.values():
+                        previous.close()
+                    self._clients.clear()
+                    client = PersistentNHKClient(host, port, timeout=self.timeout, legacy_tls=legacy_tls,
+                        event_callback=lambda frame, route=transport, gen=generation: self._on_event(frame, route, gen),
+                        failure_callback=lambda error, gen=generation: self._on_failure(error, gen))
+                    try:
+                        client.open()
+                        client.connect_session(username=credential.nhk_username,
+                            app_udid=credential.nhk_controller_id, target=credential.device_id,
+                            pairing_password=credential.nhk_password, gw_id=credential.cloud_id or '')
+                    except BaseException:
+                        client.close()
+                        raise
+                    self._clients[key] = (transport, client)
+                    self.connection_count += 1
+                callback_started = True
+                return callback(client, transport)
             except Exception as exc:
+                if transport == 'local':
+                    self._last_local_failure = time.monotonic()
+                saved = self._clients.pop((credential.device_id, transport), None)
+                if saved is not None:
+                    saved[1].close()
+                self._log_transport_failure(transport, host, port, exc)
                 can_fallback_after_connected = (
                     fallback_after_connected
-                    or _is_safe_connected_fallback_error(exc)
                 )
                 if self.connection_mode != CONNECTION_MODE_LOCAL_FIRST or (
                     callback_started and not can_fallback_after_connected
                 ):
                     raise
-                errors.append(f"{transport}: {exc}")
+                errors.append(f"{transport}: {type(exc).__name__}")
         raise RuntimeError("Nice Gate all transports failed: " + "; ".join(errors))
 
     def _transport_candidates(self) -> list[tuple[str, str, int, bool]]:
@@ -241,6 +380,9 @@ class NiceGateSession:
         if self.connection_mode == CONNECTION_MODE_LOCAL_FIRST:
             if not self.local_host:
                 return [cloud]
+            if (time.monotonic() - self._last_local_failure < 120
+                    and any(route == 'cloud' and c.healthy for route,c in self._clients.values())):
+                return [cloud, local]
             return [local, cloud]
         return [cloud]
 
@@ -351,7 +493,7 @@ def parse_status(xml: str, device_id: int = 1, include_raw: bool = False) -> Gat
     latitude, longitude = _parse_location(_first_text(root, "Location"))
     return GateStatus(
         status=_child_text(device, "DoorStatus"),
-        obstruct=_child_text(device, "Obstruct"),
+        obstruct=_normalize_obstruct(_child_text(device, "Obstruct")),
         device_event=_last_event(device),
         interface_event=_interface_last_event(root),
         timestamp=_first_text(root, "Date"),
@@ -359,12 +501,17 @@ def parse_status(xml: str, device_id: int = 1, include_raw: bool = False) -> Gat
         latitude=latitude,
         longitude=longitude,
         raw_xml=xml if include_raw else None,
+        diagnostic_code=_maybe_child_text(device, 'BasicDiagnostic'),
+        cause_code=_maybe_child_text(device, 'CauseCode'),
+        bluebus_error=_maybe_child_text(device, 'BlueBusErrStatus'),
+        manoeuvre_count=_maybe_child_text(device, 'ManoeuvreCount'),
     )
 
 
 def parse_info(xml: str, include_raw: bool = False) -> GateInfo:
     root = _parse_xml(xml)
     device = _first_element(root, "Device")
+    interface = _first_element(root, "Interface")
     return GateInfo(
         type=_maybe_child_text(device, "Type"),
         manufacturer=_maybe_child_text(device, "Manuf"),
@@ -373,8 +520,39 @@ def parse_info(xml: str, include_raw: bool = False) -> GateInfo:
         version_hardware=_maybe_child_text(device, "VersionHW"),
         version_firmware=_maybe_child_text(device, "VersionFW"),
         serial=_maybe_child_text(device, "SerialNr"),
+        interface_product=_maybe_child_text(interface, "Prod"),
+        interface_version_hardware=_maybe_child_text(interface, "VersionHW"),
+        interface_version_firmware=_maybe_child_text(interface, "VersionFW"),
         raw_xml=xml if include_raw else None,
     )
+
+
+def merge_event_status(previous: GateStatus | None, event: GateStatus) -> GateStatus:
+    """Merge only observed fields; CHANGE usually omits clock and location."""
+    if previous is None:
+        return replace(event, status=event.status or 'unknown')
+    fields = {'transport': event.transport}
+    if event.status:
+        fields['status'] = event.status
+    for key in ('obstruct', 'device_event', 'interface_event'):
+        value = getattr(event, key)
+        if value not in ('unknown', ''):
+            fields[key] = value
+    for key in ('timestamp', 'interface_name', 'latitude', 'longitude',
+                'diagnostic_code', 'cause_code', 'bluebus_error', 'manoeuvre_count'):
+        value = getattr(event, key)
+        if value is not None and value != '':
+            fields[key] = value
+    return replace(previous, **fields)
+
+
+def _normalize_obstruct(value: str) -> str:
+    # Existing HA/iPad consumers use the original string 0/1 contract, while
+    # unsolicited frames may encode the same flag as XML true/false.
+    normalized=value.strip().casefold()
+    if normalized in {'0','false','no','off'}:return '0'
+    if normalized in {'1','true','yes','on'}:return '1'
+    return 'unknown'
 
 
 def _parse_xml(xml: str) -> ET.Element:

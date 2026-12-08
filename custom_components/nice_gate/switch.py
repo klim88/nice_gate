@@ -39,10 +39,10 @@ class NiceGateYandexSwitch(CoordinatorEntity[NiceGateDataUpdateCoordinator], Swi
     def is_on(self) -> bool:
         status = self.coordinator.data.status if self.coordinator.data else "unknown"
         if self.action.key == "close":
-            return status in {"closed", "stopped"}
+            return status == "closed"
         if self.action.key.startswith("light"):
             return False
-        return status in {"open", "opening", "closing"}
+        return status in {"open", "opening", "closing", "stopped"}
 
     async def async_turn_on(self, **kwargs) -> None:
         await self.coordinator.async_send_command(self.action.key)

@@ -1,0 +1,12 @@
+{
+  "actions.py": "72582aa9679b0d41cfe7d674f359b17fa66b247155e7fa76d74cdb2c209e4035",
+  "button.py": "642fec27f68cb0b6e5b29aeb9d5ae1544d249ac77f187242b6fd0bd19cf517ea",
+  "switch.py": "04eff78e76311bfd14a36374ee28f378c9f387911d23f6593e650d5d8ec8f5e0",
+  "device_tracker.py": "44d322d101143946e6f71d6d0d3ac637c6e21c144f7cd7cfc5b39081f6b4aef3",
+  "config_flow.py": "a3ff00c2d6d066437ea4289b659c0c12d528fa75f8a5db89d4eef0d8c440936b",
+  "services.yaml": "ed5815f4b297f1a824fde2dd6e3c5c7a25b7581edec137c0cf16f8b66e4d1bbb",
+  "strings.json": "33c6591b18b3aac2a35af6fb27cda91f5dd7717dd4119a58d303b430a5fb0bf5",
+  "translations/en.json": "9e92d6eea400ebabb32b3c704f9b4de4e2c3a8e2988e32890aa2b516148218f2",
+  "translations/ru.json": "a20293501f4ec9aabf3fa878f196d04ef537b6f11ed831ffbf8b83a0ad009a2a",
+  "nice_gate_core/cloud.py": "c3936d4900fbad53418c9ccf40cdf1bfa48f4c2ffea8a4a266cf892784f7b8fb"
+}

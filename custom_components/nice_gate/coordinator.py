@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+import time
+from datetime import datetime, timezone, timedelta
 from typing import Any, TypeVar
 
 from homeassistant.config_entries import ConfigEntry
@@ -12,6 +13,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import CONF_CONNECTION_MODE, CONF_DEVICE_ID, CONF_LOCAL_HOST, CONF_LOCAL_PORT, DOMAIN
 from .nice_gate_core import CONNECTION_MODE_CLOUD, DEFAULT_LOCAL_PORT, GateStatus, NiceGateSession
+from .nice_gate_core.client import merge_event_status
 
 _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -22,7 +24,7 @@ _RETRYABLE_NHK_ERRORS = (
     "Device id",
     "not found in NHK response",
 )
-_POST_COMMAND_REFRESH_DELAYS = (0.7, 2.0, 5.0, 9.0, 14.0)
+_POST_COMMAND_REFRESH_SECONDS = 30
 
 
 class NiceGateDataUpdateCoordinator(DataUpdateCoordinator[GateStatus]):
@@ -39,44 +41,106 @@ class NiceGateDataUpdateCoordinator(DataUpdateCoordinator[GateStatus]):
         self.last_status_error: str | None = None
         self._operation_lock = asyncio.Lock()
         self._post_command_refresh_tasks: set[asyncio.Task[None]] = set()
+        self._closed = False
+        self._last_event_monotonic = 0.0
+        self.last_observation = None
+        self.last_event = None
+        self.state_source = 'poll'
+        self.device_metadata = None
+        self._info_attempted = False
+        self._reconnect_task = None
+        self.update_interval = timedelta(seconds=60)
 
     async def _async_update_data(self) -> GateStatus:
         try:
+            request_started = time.monotonic()
+            if (self.data is not None and self.session is not None
+                    and self.session.event_stream_active
+                    and time.monotonic() - self._last_event_monotonic < 5):
+                return self.data
             data = await self._async_run_session_job("status", self.device_index, 1, False)
             self.last_status_error = None
+            self.last_observation = datetime.now(timezone.utc).isoformat()
+            if self._last_event_monotonic <= request_started:
+                self.state_source = 'poll'
+            self.update_interval = timedelta(seconds=5 if data.status in {'opening','closing'} else 60)
+            if not self._info_attempted:
+                self._info_attempted = True
+                try:
+                    self.device_metadata = await self._async_run_session_job('info', self.device_index, False)
+                except Exception:
+                    _LOGGER.debug('Nice Gate INFO not available; gate state remains usable')
+            if self._last_event_monotonic > request_started and self.data is not None:
+                data = merge_event_status(data, self.data)
+                self.state_source = 'event'
             return data
         except Exception as exc:
-            self.last_status_error = str(exc)
-            if self.data is not None:
-                _LOGGER.warning("Nice Gate status refresh failed, keeping previous state: %s", exc)
-                return self.data
-            raise UpdateFailed(f"Nice Gate status failed: {exc}") from exc
+            self.last_status_error = type(exc).__name__
+            self.update_interval = timedelta(seconds=60)
+            raise UpdateFailed(f"Nice Gate status failed ({type(exc).__name__})") from exc
 
     async def async_send_command(self, action: str) -> None:
+        if self._closed:
+            raise RuntimeError('Nice Gate is unloading')
         self._cancel_post_command_refreshes()
         await self._async_run_session_job("command", action, self.device_index, 1, False)
-        await self.async_request_refresh()
-        self._schedule_post_command_refreshes()
+        try:
+            await self.async_request_refresh()
+        finally:
+            self._schedule_post_command_refresh(action)
 
-    def _schedule_post_command_refreshes(self) -> None:
-        for delay in _POST_COMMAND_REFRESH_DELAYS:
-            task = self.hass.async_create_task(self._async_delayed_refresh(delay))
-            self._post_command_refresh_tasks.add(task)
-            task.add_done_callback(self._post_command_refresh_tasks.discard)
+    def _schedule_post_command_refresh(self, action: str) -> None:
+        task = self.hass.async_create_task(self._async_track_command_status(action))
+        self._post_command_refresh_tasks.add(task)
+        task.add_done_callback(self._post_command_refresh_tasks.discard)
 
     def _cancel_post_command_refreshes(self) -> None:
         for task in tuple(self._post_command_refresh_tasks):
             task.cancel()
         self._post_command_refresh_tasks.clear()
 
-    async def _async_delayed_refresh(self, delay: float) -> None:
+    async def _async_track_command_status(self, action: str) -> None:
+        expected = _expected_terminal_statuses(action)
+        saw_motion = False
+        last_status: str | None = None
+        stable_count = 0
+
         try:
-            await asyncio.sleep(delay)
-            await self.async_request_refresh()
+            for _ in range(_POST_COMMAND_REFRESH_SECONDS):
+                await asyncio.sleep(1)
+                # The persistent reader delivers changes from every source.
+                # Poll only as a fallback, not once per second after a button.
+                if time.monotonic() - self._last_event_monotonic >= 5:
+                    if _ % 5 == 4:
+                        await self.async_request_refresh()
+                status = self.data.status if self.data is not None else None
+                _LOGGER.debug("Nice Gate command-follow status action=%s status=%s", action, status)
+
+                if status in {"opening", "closing"}:
+                    saw_motion = True
+                    last_status = status
+                    stable_count = 0
+                    continue
+
+                if status == last_status:
+                    stable_count += 1
+                else:
+                    last_status = status
+                    stable_count = 1
+
+                if expected is None:
+                    terminal_statuses = {"open", "closed", "stopped"}
+                else:
+                    terminal_statuses, allow_stopped_after_motion = expected
+                    if allow_stopped_after_motion and saw_motion:
+                        terminal_statuses = terminal_statuses | {"stopped"}
+
+                if status in terminal_statuses and stable_count >= 2:
+                    return
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            _LOGGER.debug("Nice Gate post-command refresh after %.1fs failed: %s", delay, exc)
+            _LOGGER.debug("Nice Gate command-follow status tracking failed: %s", exc)
 
     async def _async_run_session_job(
         self,
@@ -91,10 +155,12 @@ class NiceGateDataUpdateCoordinator(DataUpdateCoordinator[GateStatus]):
                     job = getattr(self.session, name)
                     return await self.hass.async_add_executor_job(job, *args)
                 except Exception as exc:
-                    if attempt >= 3 or not _is_retryable_nhk_error(exc):
+                    if name == 'command' or attempt >= 3 or not _is_retryable_nhk_error(exc):
                         raise
                     _LOGGER.debug("Retrying Nice Gate %s after NHK error: %s", name, exc)
-                    self.session = None
+                    old, self.session = self.session, None
+                    if old is not None:
+                        await self.hass.async_add_executor_job(old.close)
                     await asyncio.sleep(0.7 * attempt)
 
             raise RuntimeError(f"Nice Gate {name} failed without an exception")
@@ -102,6 +168,8 @@ class NiceGateDataUpdateCoordinator(DataUpdateCoordinator[GateStatus]):
     async def _async_ensure_session(self) -> None:
         if self.session is not None:
             return
+        if self._closed:
+            raise RuntimeError('Nice Gate is unloading')
         username = self.entry.data[CONF_USERNAME]
         password = self.entry.data[CONF_PASSWORD]
         device_id = self.entry.data[CONF_DEVICE_ID]
@@ -117,16 +185,76 @@ class NiceGateDataUpdateCoordinator(DataUpdateCoordinator[GateStatus]):
             local_host,
             local_port,
         )
+        session = self.session
+        session.event_callback = lambda data: self.hass.loop.call_soon_threadsafe(
+            self._handle_stream_event, session, data)
+        session.failure_callback = lambda error: self.hass.loop.call_soon_threadsafe(
+            self._handle_stream_failure, session, error)
         for device in self.session.devices():
             if device.device_id == device_id:
                 self.device_index = device.index
                 return
         raise RuntimeError(f"Nice device {device_id} was not found in this account")
 
+    def _handle_stream_event(self, session, data):
+        if self._closed or session is not self.session:
+            return
+        self.last_event = datetime.now(timezone.utc).isoformat()
+        if data.status:
+            self._last_event_monotonic = time.monotonic()
+            self.last_observation = self.last_event
+            self.state_source = 'event'
+            self.last_status_error = None
+        merged = merge_event_status(self.data, data)
+        self.update_interval = timedelta(seconds=5 if merged.status in {'opening','closing'} else 60)
+        if data.status:
+            self.async_set_updated_data(merged)
+        elif self.data is not None:
+            # Diagnostics must not mark stale gate position available again,
+            # nor continuously postpone the scheduled control poll.
+            self.data = merged
+            self.async_update_listeners()
+
+    def _handle_stream_failure(self, session, error_type):
+        if self._closed or session is not self.session:
+            return
+        self.last_status_error = 'Event stream disconnected ('+error_type+')'
+        self.async_update_listeners()
+        if self._reconnect_task is None or self._reconnect_task.done():
+            self._reconnect_task = self.hass.async_create_task(self._async_recover_stream())
+
+    async def _async_recover_stream(self):
+        await asyncio.sleep(5)
+        if not self._closed:
+            await self.async_request_refresh()
+
+    async def async_close(self):
+        self._closed = True
+        self._cancel_post_command_refreshes()
+        if self._reconnect_task is not None:
+            self._reconnect_task.cancel()
+        async with self._operation_lock:
+            session, self.session = self.session, None
+            if session is not None:
+                await self.hass.async_add_executor_job(session.close)
+
 
 def _is_retryable_nhk_error(exc: Exception) -> bool:
     text = str(exc)
     return any(marker in text for marker in _RETRYABLE_NHK_ERRORS)
+
+
+def _expected_terminal_statuses(action: str) -> tuple[set[str], bool] | None:
+    normalized = action.lower().replace("_", "-")
+    if normalized in {"open", "open-remote", "master-open", "slave-open", "release-open"}:
+        return {"open"}, True
+    if normalized in {"close", "close-remote", "master-close", "slave-close", "release-close"}:
+        return {"closed"}, True
+    if normalized in {"stop", "stop-remote"}:
+        return {"stopped", "open", "closed"}, False
+    if normalized in {"partial1", "partial2", "partial3"}:
+        return {"stopped", "open"}, False
+    return None
 
 
 def _entry_value(entry: ConfigEntry, key: str, default):

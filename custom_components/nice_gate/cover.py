@@ -35,9 +35,9 @@ class NiceGateCover(CoordinatorEntity[NiceGateDataUpdateCoordinator], CoverEntit
 
     @property
     def is_closed(self) -> bool | None:
-        if self._status in {"closed", "stopped"}:
+        if self._status == "closed":
             return True
-        if self._status in {"open", "opening", "closing"}:
+        if self._status in {"open", "opening", "closing", "stopped"}:
             return False
         return None
 
@@ -68,16 +68,31 @@ class NiceGateCover(CoordinatorEntity[NiceGateDataUpdateCoordinator], CoverEntit
                 self._entry.data.get(CONF_CONNECTION_MODE, "cloud"),
             ),
             "last_status_error": self.coordinator.last_status_error,
+            "state_source": self.coordinator.state_source,
+            "event_stream_active": bool(self.coordinator.session and self.coordinator.session.event_stream_active),
+            "last_observation": self.coordinator.last_observation,
+            "last_event_received": self.coordinator.last_event,
+            "diagnostic_code": data.diagnostic_code,
+            "cause_code": data.cause_code,
+            "bluebus_error": data.bluebus_error,
+            "manoeuvre_count": data.manoeuvre_count,
         }
 
     @property
     def device_info(self):
-        return {
+        info = {
             "identifiers": {(DOMAIN, self._entry.data[CONF_DEVICE_ID])},
             "manufacturer": "Nice",
             "name": self._entry.data.get(CONF_DEVICE_NAME, "Nice Gate"),
             "model": self._entry.data.get(CONF_PRODUCT_TYPE) or "IT4WIFI",
         }
+        metadata = self.coordinator.device_metadata
+        if metadata is not None:
+            info.update({key:value for key,value in {
+                'hw_version': metadata.version_hardware,
+                'sw_version': metadata.version_firmware,
+            }.items() if value})
+        return info
 
     async def async_open_cover(self, **kwargs) -> None:
         await self.coordinator.async_send_command("open")
