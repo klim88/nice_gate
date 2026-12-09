@@ -37,7 +37,7 @@ module('homeassistant.const',CONF_PASSWORD='password',CONF_USERNAME='username',
 module('homeassistant.core',HomeAssistant=object)
 module('homeassistant.helpers')
 class Store:
-    def __init__(self,*args):self.data=None
+    def __init__(self,*args,**kwargs):self.data=None
     async def async_load(self):return self.data
     async def async_save(self,data):self.data=data
 module('homeassistant.helpers.storage',Store=Store)
@@ -46,6 +46,8 @@ pkg=module('testintegration');pkg.__path__=[str(fixture.ROOT)]
 sys.modules['testintegration.nice_gate_core']=fixture.core
 sys.modules['testintegration.nice_gate_core.client']=fixture.client
 sys.modules['testintegration.nice_gate_core.inspection']=importlib.import_module('testcore.inspection')
+sys.modules['testintegration.nice_gate_core.nhk']=importlib.import_module('testcore.nhk')
+sys.modules['testintegration.nice_gate_core.cloud']=importlib.import_module('testcore.cloud')
 cmod=importlib.import_module('testintegration.coordinator')
 
 
@@ -165,7 +167,7 @@ class Preservation(unittest.TestCase):
             return {node.name+'.'+f.name:ast.dump(f,include_attributes=False)
                 for node in tree.body if isinstance(node,ast.ClassDef)
                 for f in node.body if isinstance(f,(ast.FunctionDef,ast.AsyncFunctionDef))}
-        old,new=methods(fixtures/'config_flow_v080.txt'),methods(fixture.ROOT/'config_flow.py')
+        old,new=methods(fixtures/'config_flow_v081.txt'),methods(fixture.ROOT/'config_flow.py')
         for key,value in old.items():
             if key=='NiceGateOptionsFlow.async_step_init':continue
             self.assertEqual(value,new[key],key)

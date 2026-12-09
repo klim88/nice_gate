@@ -33,7 +33,8 @@
           "connection": "Connection mode",
           "actions": "Action buttons",
           "modules": "Optional read-only modules",
-          "inspection": "Module results and manual check"
+          "inspection": "Module results and manual check",
+          "access": "Access and saved keys"
         }
       },
       "modules": {
@@ -45,6 +46,11 @@
         "title": "Inspection results",
         "description": "{report}\n\nSelect the checkbox for one read of enabled modules. Reads yield to gate control and do not run while moving or state is stale. Close to exit.",
         "data": {"confirm_reading":"Run one read-only inspection"}
+      },
+      "access": {
+        "title": "Access and saved keys",
+        "description": "Independent of local/cloud transport. Saved NHK keys survive HA restarts. Missing or explicitly rejected keys use the original MyNice login fallback; a network failure alone does not trigger repeated cloud logins. Account credentials remain for recovery. Movement commands are never replayed automatically.",
+        "data": {"credential_source": "Access source"}
       },
       "connection": {
         "title": "Connection mode",

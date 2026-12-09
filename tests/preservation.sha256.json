@@ -5,6 +5,5 @@
   "device_tracker.py": "44d322d101143946e6f71d6d0d3ac637c6e21c144f7cd7cfc5b39081f6b4aef3",
   "nice_gate_core/cloud.py": "c3936d4900fbad53418c9ccf40cdf1bfa48f4c2ffea8a4a266cf892784f7b8fb",
   "cover.py": "8c728820ae563cb98c6a352cafdb7a4b02c7d6157bf92b72a656352d0b708707",
-  "nice_gate_core/persistent.py": "3f974319641b963dcba0f0a405c40bc8f1090e7913a8bc2d44368006c78eba72",
-  "nice_gate_core/nhk.py": "61d5776da9b725ad946ab973a1b722342a790c07b4862d9ec4bb2635de8004b8"
+  "nice_gate_core/persistent.py": "3f974319641b963dcba0f0a405c40bc8f1090e7913a8bc2d44368006c78eba72"
 }

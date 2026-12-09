@@ -15,6 +15,8 @@ from .const import CONF_CONNECTION_MODE, CONF_DEVICE_ID, CONF_LOCAL_HOST, CONF_L
 from .nice_gate_core import CONNECTION_MODE_CLOUD, DEFAULT_LOCAL_PORT, GateStatus, NiceGateSession
 from .nice_gate_core.client import merge_event_status
 from .inspection import InspectionModules
+from .credential_access import CredentialAccess
+from .nice_gate_core.nhk import NHKCredentialRejected
 
 _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -54,6 +56,7 @@ class NiceGateDataUpdateCoordinator(DataUpdateCoordinator[GateStatus]):
         self._command_pending = 0
         self._runtime_options = dict(entry.options)
         self.inspection = InspectionModules(self)
+        self.credential_access = CredentialAccess(self)
 
     async def _async_update_data(self) -> GateStatus:
         try:
@@ -161,8 +164,22 @@ class NiceGateDataUpdateCoordinator(DataUpdateCoordinator[GateStatus]):
                     await self._async_ensure_session()
                     assert self.session is not None
                     job = getattr(self.session, name)
-                    return await self.hass.async_add_executor_job(job, *args)
+                    result = await self.hass.async_add_executor_job(job, *args)
+                    if name in ('status', 'info'):
+                        await self.credential_access.confirmed(self.session, self.device_index)
+                    return result
                 except Exception as exc:
+                    if isinstance(exc, NHKCredentialRejected) and await self.credential_access.rejected():
+                        old, self.session = self.session, None
+                        if old is not None:
+                            await self.hass.async_add_executor_job(old.close)
+                        if name != 'command' and attempt < 3:
+                            continue  # Retry only a read with cloud-recovered access.
+                        self.last_status_error = 'NHK authentication rejected'
+                        self.async_update_listeners()
+                        if self._reconnect_task is None or self._reconnect_task.done():
+                            self._reconnect_task = self.hass.async_create_task(self._async_recover_stream())
+                        raise  # Never replay a movement command, even after reauth.
                     if name == 'command' or attempt >= 3 or not _is_retryable_nhk_error(exc):
                         raise
                     _LOGGER.debug("Retrying Nice Gate %s after NHK error: %s", name, exc)
@@ -178,21 +195,12 @@ class NiceGateDataUpdateCoordinator(DataUpdateCoordinator[GateStatus]):
             return
         if self._closed:
             raise RuntimeError('Nice Gate is unloading')
-        username = self.entry.data[CONF_USERNAME]
-        password = self.entry.data[CONF_PASSWORD]
         device_id = self.entry.data[CONF_DEVICE_ID]
         connection_mode = _entry_value(self.entry, CONF_CONNECTION_MODE, CONNECTION_MODE_CLOUD)
         local_host = _entry_value(self.entry, CONF_LOCAL_HOST, None)
         local_port = _entry_int(self.entry, CONF_LOCAL_PORT, DEFAULT_LOCAL_PORT)
-        self.session = await self.hass.async_add_executor_job(
-            NiceGateSession.login,
-            username,
-            password,
-            12.0,
-            connection_mode,
-            local_host,
-            local_port,
-        )
+        self.session, self.device_index = await self.credential_access.session(
+            connection_mode, local_host, local_port)
         session = self.session
         session.event_callback = lambda data: self.hass.loop.call_soon_threadsafe(
             self._handle_stream_event, session, data)

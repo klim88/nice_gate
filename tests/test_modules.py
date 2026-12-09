@@ -157,10 +157,10 @@ class ModuleTests(unittest.IsolatedAsyncioTestCase):
 
 class Contracts(unittest.TestCase):
     def test_original_services_preserved(self):
-        r=fixture.ROOT;old=yaml.safe_load((Path(__file__).parent/'fixtures/services_v080.yaml').read_text(encoding='utf-8'))
+        r=fixture.ROOT;old=yaml.safe_load((Path(__file__).parent/'fixtures/services_v081.txt').read_text(encoding='utf-8'))
         new=yaml.safe_load((r/'services.yaml').read_text(encoding='utf-8'))
         for k,v in old.items():self.assertEqual(new[k],v,k)
-        self.assertEqual(set(new)-set(old),{'inspect_modules'})
+        self.assertEqual(set(new),set(old))
     def test_russian_new_ui(self):
         x=json.loads((fixture.ROOT/'translations/ru.json').read_text(encoding='utf-8'))
         self.assertIn('modules',x['options']['step']['init']['menu_options'])

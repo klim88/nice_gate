@@ -54,6 +54,10 @@ class NHKError(RuntimeError):
     pass
 
 
+class NHKCredentialRejected(NHKError):
+    """Explicit credential rejection, not a generic CONNECT/network failure."""
+
+
 @dataclass(frozen=True)
 class NHKSession:
     session_id: int
@@ -131,6 +135,10 @@ class NHKClient:
         )
         auth = _find_child(ET.fromstring(response), "Authentication")
         if auth is None:
+            root = ET.fromstring(response)
+            code = root.findtext('.//Error/Code')
+            if code and code.strip() in {'1', '2', '10', '18', '20'}:
+                raise NHKCredentialRejected('NHK credentials rejected (code ' + code.strip() + ')')
             raise NHKError(f"CONNECT response has no Authentication: {response[:300]}")
         server_challenge = auth.attrib.get("sc")
         session_id = auth.attrib.get("id")

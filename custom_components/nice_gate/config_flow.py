@@ -38,6 +38,7 @@ from .nice_gate_core import (
 )
 from .inspection import CONF_MODULES, InspectionModules
 from .nice_gate_core.inspection import MODULES
+from .credential_access import CONF_ACCESS, SAVED, CLOUD, mode as access_mode
 
 CONF_ACTION_KEY = "action_key"
 CONF_ACTION_TITLE = "action_title"
@@ -168,8 +169,18 @@ class NiceGateOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         return self.async_show_menu(
             step_id="init",
-            menu_options=["account", "connection", "actions", "modules", "inspection"],
+            menu_options=["account", "connection", "actions", "modules", "inspection", "access"],
         )
+
+    async def async_step_access(self, user_input=None):
+        if user_input is not None:
+            options = dict(self._entry.options)
+            options[CONF_ACCESS] = user_input[CONF_ACCESS]
+            return self.async_create_entry(title='', data=options)
+        return self.async_show_form(step_id='access', data_schema=vol.Schema({
+            vol.Required(CONF_ACCESS, default=access_mode(self._entry)): vol.In({
+                SAVED: 'Сохранённые ключи NHK + резервный вход MyNice',
+                CLOUD: 'Как раньше: вход MyNice при создании сессии'})}))
 
     async def async_step_modules(self, user_input=None):
         if user_input is not None:

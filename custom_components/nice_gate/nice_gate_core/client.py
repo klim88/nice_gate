@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Literal
 
 from .cloud import AccessoryCredential, MyNiceCloud, extract_accessory_credentials
-from .nhk import NHKClient, NHKError, parse_nhk_error
+from .nhk import NHKClient, NHKError, NHKCredentialRejected, parse_nhk_error
 from .persistent import PersistentNHKClient
 
 
@@ -366,6 +366,8 @@ class NiceGateSession:
                 callback_started = True
                 return callback(client, transport)
             except Exception as exc:
+                if isinstance(exc, NHKCredentialRejected):
+                    raise  # Same rejected keys must be recovered, not retried on another route.
                 if transport == 'local':
                     self._last_local_failure = time.monotonic()
                 saved = self._clients.pop((credential.device_id, transport), None)
