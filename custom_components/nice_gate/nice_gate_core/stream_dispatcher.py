@@ -1,4 +1,5 @@
 # Adapted from Jordi-14/homeassistant_nice v0.9.0 (MIT); see UPSTREAM_LICENSE.
+# Reader retirement and reply retention guards adapted from v0.9.1 (9acfd39).
 """Single-reader response and event dispatcher."""
 
 from __future__ import annotations
@@ -205,6 +206,11 @@ class ResponseDispatcher:
                         and not self._event_callbacks
                         and not self._failure_callbacks
                     ):
+                        # Retire under the same lock used by start(): a new
+                        # exchange must not reuse an alive but exiting reader.
+                        if self._reader_thread is threading.current_thread():
+                            self._reader_thread = None
+                        self._condition.notify_all()
                         return
                     self._condition.wait(timeout=0.01)
                 continue
@@ -250,7 +256,11 @@ class ResponseDispatcher:
     ) -> None:
         """Retain a bounded compatibility window around one response."""
         if len(pending.frames) >= _MAX_EXCHANGE_FRAMES:
-            pending.frames.pop(0)
+            # Keep the first correlated reply even if unsolicited events fill
+            # the bounded compatibility window before its waiter resumes.
+            keep = next((i for i, value in enumerate(pending.frames)
+                         if response_matches(value, pending.expected_type, pending.expected_id)), None)
+            pending.frames.pop(1 if keep == 0 else 0)
         pending.frames.append(frame)
 
     def exchange(
