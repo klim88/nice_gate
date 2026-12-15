@@ -241,7 +241,29 @@ class NiceGateDataUpdateCoordinator(DataUpdateCoordinator[GateStatus]):
             self._reconnect_task = self.hass.async_create_task(self._async_recover_stream())
 
     async def _async_recover_stream(self):
-        await asyncio.sleep(5)
+        # Bounded reads, never retries of a movement command. A failed first
+        # check must not leave the reader absent until the next idle poll.
+        for delay in (5, 10, 30):
+            await asyncio.sleep(delay)
+            if self._closed:
+                return
+            if (self.session is not None and self.session.event_stream_active
+                    and self.last_status_error is None):
+                return
+            try:
+                await self.async_request_refresh()
+            except Exception:
+                _LOGGER.debug('Nice Gate stream recovery read failed')
+            if (self.session is not None and self.session.event_stream_active
+                    and self.last_status_error is None):
+                return
+
+    async def async_after_start(self, hass):
+        """One confirmation after HA startup through the existing coordinator.
+
+        No second client, historical event replay, TTS or actuator command.
+        A recent pushed state still suppresses an unnecessary STATUS read.
+        """
         if not self._closed:
             await self.async_request_refresh()
 

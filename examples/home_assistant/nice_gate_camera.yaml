@@ -1,0 +1,14 @@
+# Replace both entity IDs with your actual display sensor and camera.
+# Commands/more-info still use the original cover, not the read-only sensor.
+type: picture-entity
+entity: sensor.vorota_otobrazhaemoe_sostoianie
+camera_image: camera.gate
+camera_view: live
+show_name: true
+show_state: true
+name: Ворота
+state_filter:
+  Закрыты: grayscale(100%)
+tap_action:
+  action: more-info
+  entity: cover.vorota

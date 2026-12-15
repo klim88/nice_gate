@@ -6,7 +6,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
     owner=hass.data.get(DOMAIN,{}).get(entry.entry_id)
     if owner is None:return {'loaded':False}
     metadata=owner.device_metadata
-    return {'version':'0.8.3','loaded':True,
+    return {'version':'0.8.4','loaded':True,
         'access':owner.credential_access.diagnostics(),
         'identity':{k:getattr(metadata,k,None) for k in ('interface_product','interface_version_firmware','product','version_firmware')},
         'connection':{'event_stream_active':bool(owner.session and owner.session.event_stream_active),

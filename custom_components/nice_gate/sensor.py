@@ -10,6 +10,7 @@ from .nice_gate_core.inspection import MODULES
 
 
 FIELDS = (
+    ('status_text', 'Отображаемое состояние', 'mdi:gate'),
     ('state_source', 'Источник состояния', 'mdi:source-branch'),
     ('event_stream', 'Приём событий', 'mdi:lan-connect'),
     ('event_count', 'Принято событий', 'mdi:counter'),
@@ -58,6 +59,14 @@ class NiceGateDiagnostic(CoordinatorEntity, SensorEntity):
         owner = self.coordinator
         session = owner.session
         key = self.key
+        if key == 'status_text':
+            if owner.last_status_error:
+                return 'Нет связи'
+            return {
+                'closed': 'Закрыты', 'open': 'Открыты',
+                'opening': 'Открываются', 'closing': 'Закрываются',
+                'stopped': 'Остановлены',
+            }.get(owner.data.status if owner.data else None, 'Неизвестно')
         if key == 'state_source': return owner.state_source
         if key == 'event_stream': return 'connected' if session and session.event_stream_active else 'disconnected'
         if key == 'event_count': return session.event_count if session else None

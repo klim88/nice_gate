@@ -401,8 +401,10 @@ class NiceGateSession:
         if self.connection_mode == CONNECTION_MODE_LOCAL_FIRST:
             if not self.local_host:
                 return [cloud]
-            if (time.monotonic() - self._last_local_failure < 120
-                    and any(route == 'cloud' and c.healthy for route,c in self._clients.values())):
+            # Keep a healthy fallback reader instead of destroying it just
+            # because a local retry timer elapsed. Local is preferred again
+            # after an actual disconnection, retaining only one active reader.
+            if any(route == 'cloud' and c.healthy for route,c in self._clients.values()):
                 return [cloud, local]
             return [local, cloud]
         return [cloud]
